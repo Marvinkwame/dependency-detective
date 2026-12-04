@@ -227,9 +227,17 @@ function printMissing(entries, verbose) {
   }
 }
 
+const SEVERITIES = ['CRITICAL', 'HIGH', 'MODERATE', 'LOW'];
+
 function vulnerabilityLine(v) {
-  const high = v.issues.filter((i) => ['HIGH', 'CRITICAL'].includes(String(i.severity).toUpperCase())).length;
-  const counts = `${v.issues.length} ${v.issues.length === 1 ? 'issue' : 'issues'}${high ? ` (${high} high)` : ''}`;
+  const bySeverity = SEVERITIES.map((level) => [
+    level,
+    v.issues.filter((i) => String(i.severity).toUpperCase() === level).length,
+  ])
+    .filter(([, n]) => n > 0)
+    .map(([level, n]) => `${n} ${level.toLowerCase()}`);
+  const total = `${v.issues.length} ${v.issues.length === 1 ? 'issue' : 'issues'}`;
+  const counts = bySeverity.length > 0 ? `${total} (${bySeverity.join(', ')})` : total;
   const fix = v.fixVersion
     ? `→ fix: ${v.fixVersion}${v.majorUpgrade ? ' (major upgrade)' : ''}`
     : '→ no fix available yet';
@@ -277,7 +285,7 @@ function displayResults(report, verbose) {
   if (report.notChecked.length > 0) {
     console.log(
       chalk.dim(
-        `  ${report.notChecked.length} package(s) not checked (not installed) — run \`npm install\` for full coverage.`
+        `  ${report.notChecked.length} package(s) not checked (not installed) — run \`${report.packageManager} install\` for full coverage.`
       )
     );
   }

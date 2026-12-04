@@ -83,7 +83,7 @@ dependency-detective --json
     tests/api.test.js
 
 🔒 Security Vulnerabilities (production):
-  lodash 4.17.15  5 issues (3 high) → fix: 4.18.0
+  lodash 4.17.15  5 issues (1 critical, 2 high, 2 moderate) → fix: 4.18.0
 
 🧪 Security Vulnerabilities (dev only — won't fail the run):
   request 2.88.2  1 issue → no fix available yet
@@ -211,7 +211,7 @@ With `--json`, only JSON is written to stdout:
 6. **Deprecation Analysis**: It checks the npm registry's latest-version record for packages that are officially deprecated
 7. **Report Generation**: It presents findings by urgency and ends with ready-to-run commands for your package manager (detected from the lockfile)
 
-Build output and caches (`dist`, `build`, `out`, `coverage`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.vercel`, `.netlify`, `.turbo`, `.cache`) are never scanned.
+Build output and caches are never scanned: `node_modules`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.vercel`, `.netlify`, `.turbo` and `.cache` wherever they appear, and `dist`, `build`, `out` and `coverage` when they sit next to a `package.json` (so a source folder like `src/build/` is still scanned).
 
 ## 🛠️ For Developers
 
