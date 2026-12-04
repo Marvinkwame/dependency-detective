@@ -1,9 +1,10 @@
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { runAnalysis, exitCodeFor } from '../src/analyzer.js';
 
@@ -23,17 +24,38 @@ function tempProject(packageJson, files = {}) {
   return dir;
 }
 
-// Fakes an installed package. Note: installed packages are sent to OSV, so these
-// tests may make a network call; their assertions hold whether or not it succeeds.
+// Fakes an installed package (its OSV lookup goes to the local fake server).
 function install(dir, name, version) {
   const pkgDir = path.join(dir, 'node_modules', name);
   fs.mkdirSync(pkgDir, { recursive: true });
   fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name, version }));
 }
 
+// A local stand-in for OSV.dev so CLI tests never reach the network.
+// `osvAnswers[name]` is the list of vulns returned for that package.
+const osvAnswers = {};
+const osvServer = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (chunk) => (body += chunk));
+  req.on('end', () => {
+    const name = JSON.parse(body).package.name;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(osvAnswers[name] ? { vulns: osvAnswers[name] } : {}));
+  });
+});
+before(() => new Promise((resolve) => osvServer.listen(0, '127.0.0.1', resolve)));
+after(() => new Promise((resolve) => osvServer.close(resolve)));
+
 function runCli(args) {
-  const res = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
-  return { code: res.status, stdout: res.stdout, stderr: res.stderr };
+  const env = {
+    ...process.env,
+    DEPENDENCY_DETECTIVE_OSV_URL: `http://127.0.0.1:${osvServer.address().port}/v1/query`,
+  };
+  return new Promise((resolve) => {
+    execFile(process.execPath, [cli, ...args], { encoding: 'utf8', env }, (err, stdout, stderr) => {
+      resolve({ code: err ? err.code : 0, stdout, stderr });
+    });
+  });
 }
 
 const emptyReport = {
@@ -87,20 +109,20 @@ test('runAnalysis returns a plain report object', async () => {
   });
 });
 
-test('--json reports production missing and exits 1', () => {
+test('--json reports production missing and exits 1', async () => {
   const dir = tempProject({ name: 'app' }, { 'src/a.js': "import dayjs from 'dayjs';\n" });
   install(dir, 'dayjs', '1.11.10');
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   const report = JSON.parse(stdout);
   assert.equal(report.missing[0].name, 'dayjs');
   assert.ok(report.fixCommands.includes('npm install dayjs@^1.11.10'));
   assert.equal(code, 1);
 });
 
-test('dev-use missing only exits 0', () => {
+test('dev-use missing only exits 0', async () => {
   const dir = tempProject({ name: 'app' }, { 'tests/a.test.js': "require('supertest');\n" });
   install(dir, 'supertest', '6.3.4');
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   assert.equal(JSON.parse(stdout).summary.missingDev, 1);
   assert.equal(code, 0);
 });
@@ -115,50 +137,50 @@ test('declared-but-ignored import is not missing', async () => {
   assert.deepEqual(report.missing, []);
 });
 
-test('unresolved import is a warning, exit 0', () => {
+test('unresolved import is a warning, exit 0', async () => {
   const dir = tempProject({ name: 'app' }, { 'src/a.js': "import ui from '@acme/ui';\n" });
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   const report = JSON.parse(stdout);
   assert.ok(report.warnings.some((w) => w.includes('@acme/ui')));
   assert.equal(code, 0);
 });
 
-test('human report shows Missing Dependencies and Suggested commands', () => {
+test('human report shows Missing Dependencies and Suggested commands', async () => {
   const dir = tempProject({ name: 'app' }, { 'src/a.js': "import dayjs from 'dayjs';\n" });
   install(dir, 'dayjs', '1.11.10');
-  const { stdout } = runCli(['--no-suggestions', '-d', dir]);
+  const { stdout } = await runCli(['--no-suggestions', '-d', dir]);
   assert.match(stdout, /Missing Dependencies/);
   assert.ok(stdout.includes('npm install dayjs@^1.11.10'));
 });
 
-test('--json prints only JSON and exits 1 when unused deps are found', () => {
+test('--json prints only JSON and exits 1 when unused deps are found', async () => {
   const dir = tempProject(
     { dependencies: { lodash: '^4.0.0' } },
     { 'index.js': 'console.log(1);\n' }
   );
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   assert.equal(code, 1);
   const report = JSON.parse(stdout);
   assert.deepEqual(report.unused, [{ name: 'lodash', version: '^4.0.0' }]);
 });
 
-test('--json exits 0 for a clean project', () => {
+test('--json exits 0 for a clean project', async () => {
   const dir = tempProject(
     { dependencies: { lodash: '^4.0.0' } },
     { 'index.js': "require('lodash');\n" }
   );
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   assert.equal(code, 0);
   assert.deepEqual(JSON.parse(stdout).unused, []);
 });
 
-test('missing package.json exits 2, with a JSON error in --json mode', () => {
+test('missing package.json exits 2, with a JSON error in --json mode', async () => {
   const dir = tempProject(null);
-  const json = runCli(['--json', '-d', dir]);
+  const json = await runCli(['--json', '-d', dir]);
   assert.equal(json.code, 2);
   assert.match(JSON.parse(json.stdout).error, /package\.json/);
 
-  const human = runCli(['-d', dir]);
+  const human = await runCli(['-d', dir]);
   assert.equal(human.code, 2);
 });
 
@@ -176,24 +198,47 @@ test('runAnalysis skips packages in the saved ignore list and --ignore', async (
   assert.deepEqual(report.ignored, ['@types/lodash', '@types/node', 'moment', 'postcss']);
 });
 
-test('--json exits 0 when the only unused package is in the saved ignore list', () => {
+test('--json exits 0 when the only unused package is in the saved ignore list', async () => {
   const dir = tempProject(
     { dependencies: { postcss: '^8.0.0' }, dependencyDetective: { ignore: ['postcss'] } },
     { 'a.js': '1;\n' }
   );
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   assert.equal(code, 0);
   assert.deepEqual(JSON.parse(stdout).ignored, ['postcss']);
 });
 
-test('an invalid saved ignore list exits 2 with an explanation', () => {
+test('an invalid saved ignore list exits 2 with an explanation', async () => {
   const dir = tempProject({ dependencyDetective: { ignore: 'postcss' } });
-  const { code, stdout } = runCli(['--json', '--no-suggestions', '-d', dir]);
+  const { code, stdout } = await runCli(['--json', '--no-suggestions', '-d', dir]);
   assert.equal(code, 2);
   assert.match(JSON.parse(stdout).error, /dependencyDetective\.ignore/);
 });
 
-test('human-readable mode also exits 1 when unused deps are found', () => {
+test('human-readable mode also exits 1 when unused deps are found', async () => {
   const dir = tempProject({ dependencies: { lodash: '^4.0.0' } }, { 'a.js': '1;\n' });
-  assert.equal(runCli(['--no-suggestions', '-d', dir]).code, 1);
+  assert.equal((await runCli(['--no-suggestions', '-d', dir])).code, 1);
+});
+
+test('vulnerability lines count each severity', async () => {
+  const dir = tempProject({ dependencies: { leftpad: '^1.0.0' } }, { 'a.js': "require('leftpad');\n" });
+  install(dir, 'leftpad', '1.0.0');
+  const fixed = { affected: [{ package: { name: 'leftpad' }, ranges: [{ events: [{ fixed: '1.0.1' }] }] }] };
+  osvAnswers.leftpad = [
+    { id: 'A', summary: 'a', database_specific: { severity: 'CRITICAL' }, ...fixed },
+    { id: 'B', summary: 'b', database_specific: { severity: 'HIGH' }, ...fixed },
+    { id: 'C', summary: 'c', database_specific: { severity: 'HIGH' }, ...fixed },
+    { id: 'D', summary: 'd', database_specific: { severity: 'MODERATE' }, ...fixed },
+  ];
+  const { code, stdout } = await runCli(['--no-suggestions', '-d', dir]);
+  delete osvAnswers.leftpad;
+  assert.ok(stdout.includes('4 issues (1 critical, 2 high, 1 moderate)'), stdout);
+  assert.ok(stdout.includes('npm install leftpad@1.0.1'));
+  assert.equal(code, 1);
+});
+
+test('not-checked hint uses the detected package manager', async () => {
+  const dir = tempProject({ dependencies: { lodash: '^4.0.0' } }, { 'a.js': "require('lodash');\n", 'pnpm-lock.yaml': '' });
+  const { stdout } = await runCli(['--no-suggestions', '-d', dir]);
+  assert.ok(stdout.includes('run `pnpm install` for full coverage'), stdout);
 });

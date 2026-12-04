@@ -31,6 +31,7 @@ function tempProject(files) {
 
 test('skips generated folders', async () => {
   const dir = tempProject({
+    'package.json': '{}',
     '.next/server/x.js': "require('lodash');\n",
     'coverage/y.js': "require('lodash');\n",
     'src/a.js': '1;\n',
@@ -54,4 +55,23 @@ test('scans .storybook but not other hidden folders', async () => {
   });
   const { unusedDeps } = await findUnusedDependencies(dir, { lodash: '1', chalk: '1' }, {});
   assert.deepEqual(unusedDeps.map((d) => d.name), ['chalk']);
+});
+
+test('dist/build/out/coverage are skipped only at a package root', async () => {
+  const dir = tempProject({
+    'package.json': '{}',
+    'dist/a.js': "require('rootdist');\n",
+    'src/build/helpers.js': "require('lodash');\n",
+    'src/out/x.js': "require('dayjs');\n",
+    'packages/web/package.json': '{}',
+    'packages/web/dist/b.js': "require('webdist');\n",
+    'packages/web/src/.next/c.js': "require('nextcache');\n",
+  });
+  const { unusedDeps, fileImports } = await findUnusedDependencies(
+    dir,
+    { lodash: '1', dayjs: '1', rootdist: '1', webdist: '1', nextcache: '1' },
+    {}
+  );
+  assert.deepEqual(unusedDeps.map((d) => d.name).sort(), ['nextcache', 'rootdist', 'webdist']);
+  assert.deepEqual(fileImports.map((f) => f.file), ['src/build/helpers.js', 'src/out/x.js']);
 });

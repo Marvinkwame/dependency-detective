@@ -5,6 +5,8 @@ import semver from 'semver';
 import { mapWithConcurrency } from './util/concurrency.js';
 
 const OSV_ENDPOINT = 'https://api.osv.dev/v1/query';
+// Overridable so the CLI tests can use a local fake instead of the network.
+const osvEndpoint = () => process.env.DEPENDENCY_DETECTIVE_OSV_URL || OSV_ENDPOINT;
 const CONCURRENCY = 8;
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -82,7 +84,7 @@ export async function checkVulnerabilities(packages, directory) {
     attempted++;
     try {
       const res = await axios.post(
-        OSV_ENDPOINT,
+        osvEndpoint(),
         { version: installedVersion, package: { name, ecosystem: 'npm' } },
         { timeout: REQUEST_TIMEOUT_MS }
       );

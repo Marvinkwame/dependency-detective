@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import { glob } from 'glob';
 import { parseFileImports } from './ast-parser.js';
@@ -8,12 +9,13 @@ const SOURCE_EXTENSIONS = '{js,jsx,ts,tsx,mjs,cjs}';
 
 // Build output and tool caches: bundled code here requires packages the project
 // doesn't declare directly, so scanning it would distort both unused and missing.
+// Generic names are only build output at a package root (next to a package.json);
+// elsewhere, e.g. src/build/, they are ordinary source folders.
+export const PACKAGE_ROOT_OUTPUT_DIRS = ['dist', 'build', 'out', 'coverage'];
+
+// Tool-specific names: excluded wherever they appear.
 export const GENERATED_DIRS = [
   'node_modules',
-  'dist',
-  'build',
-  'out',
-  'coverage',
   '.next',
   '.nuxt',
   '.output',
@@ -23,6 +25,16 @@ export const GENERATED_DIRS = [
   '.turbo',
   '.cache',
 ];
+
+/** True if `file` (posix, relative) is inside e.g. dist/ of a folder holding a package.json. */
+function inPackageRootOutput(directory, file) {
+  const segments = file.split('/').slice(0, -1);
+  return segments.some(
+    (segment, i) =>
+      PACKAGE_ROOT_OUTPUT_DIRS.includes(segment) &&
+      fs.existsSync(path.join(directory, ...segments.slice(0, i), 'package.json'))
+  );
+}
 
 export function resolveTypesUsage(referenced, deps) {
   const used = new Set();
@@ -50,7 +62,9 @@ export async function findUnusedDependencies(directory, dependencies, packageJso
       posix: true,
       ignore: GENERATED_DIRS.map((dir) => `**/${dir}/**`),
     })
-  ).sort();
+  )
+    .filter((file) => !inPackageRootOutput(directory, file))
+    .sort();
 
   const parsed = await Promise.all(
     files.map((file) => parseFileImports(path.join(directory, file)))
